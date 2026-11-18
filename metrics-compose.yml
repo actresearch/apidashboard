@@ -1,0 +1,18 @@
+services:
+  api-metrics:
+    image: ${METRICS_IMAGE:-ghcr.io/actresearch/apidashboard:latest}
+    container_name: api-metrics
+    restart: unless-stopped
+    command: ["gunicorn", "--bind", "0.0.0.0:5003", "--workers", "1", "--threads", "4", "--timeout", "40", "metrics_service:app"]
+    ports:
+      - "5003:5003"
+    environment:
+      APP_INSIGHTS_APP_ID: ${APP_INSIGHTS_APP_ID:?Application Insights app ID is required}
+      APP_INSIGHTS_API_KEY: ${APP_INSIGHTS_API_KEY:?Application Insights query key is required}
+      DASHBOARD_ORIGIN: ${DASHBOARD_ORIGIN:-http://192.168.1.17:5005}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5003/health', timeout=25)"]
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 30s

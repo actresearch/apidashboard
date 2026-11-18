@@ -74,6 +74,14 @@ The dashboard connects to various API endpoints for data:
 - Error monitoring: `http://192.168.1.17:5003/api/error_rate`
 - Performance metrics: `http://192.168.1.17:5003/api/performance`
 - Traffic analytics: `http://192.168.1.17:5003/api/traffic`
+
+`metrics_service.py` serves these four Application Insights routes from the
+separate `api-metrics` container on Server1. It uses the dashboard image and
+`metrics-compose.yml`. Its health endpoint is `http://192.168.1.17:5003/health`.
+The 24-hour request count and 4xx/5xx error count cover all returned telemetry
+records. The response-time average is weighted by records with a duration.
+Hourly calls and geographic traffic use that same 60-second cached snapshot.
+See [the metrics runbook](METRICS_RUNBOOK.md) for configuration and recovery.
 - Usage statistics: local `/api/usage_stats`, backed by Supabase `api_usage_stats_snapshot`
 - Port data status: local `/api/port_data_status`, backed by the JSON file from the port monitor
 - Automation status: local `/api/automation_status`, backed by posted JSON files in `AUTOMATION_STATUS_DIR`

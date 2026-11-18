@@ -317,6 +317,7 @@
     async function fetchInsights() {
         try {
             const response = await fetch('http://192.168.1.17:5003/api/insights');
+            if (!response.ok) throw new Error('API metrics unavailable');
             const result = await response.json();
 
             // Display total calls
@@ -353,7 +354,7 @@
             });
 
             // Hourly Calls Chart (using just hour labels)
-            const sorted = result.endpoints.sort((a, b) => parseDashboardTimestamp(a.timestamp) - parseDashboardTimestamp(b.timestamp)).slice(-12);
+            const sorted = result.hourly_calls.slice(-12);
             const labels = sorted.map(row => formatHourLabel(row.timestamp));
             const values = sorted.map(row => row.count);
 
@@ -383,6 +384,7 @@
                 });
             }
         } catch (error) {
+            document.getElementById("total-calls").textContent = "Unavailable";
             console.error("Error fetching insights:", error);
         }
     }
@@ -391,16 +393,13 @@
 
     async function fetchErrorRate() {
         try {
-            // Fetch insights to get total calls
-            const insightsResponse = await fetch('http://192.168.1.17:5003/api/insights');
-            const insightsResult = await insightsResponse.json();
-            const totalCalls = insightsResult.total_calls;
-
             // Fetch error data
             const errorResponse = await fetch('http://192.168.1.17:5003/api/error_rate');
+            if (!errorResponse.ok) throw new Error('API error metrics unavailable');
             const errorResult = await errorResponse.json();
             
-            const errorCount = errorResult.top_error_endpoints.reduce((acc, endpoint) => acc + endpoint.errors, 0);
+            const totalCalls = errorResult.total_calls;
+            const errorCount = errorResult.total_errors;
             
             // Calculate the error rate
             let errorRate = 0;
@@ -421,6 +420,7 @@
                 errorEndpointList.appendChild(entry);
             });
         } catch (error) {
+            document.getElementById("error-rate").textContent = "Unavailable";
             console.error("Error fetching error rate:", error);
         }
     }
@@ -431,15 +431,13 @@
     async function fetchPerformanceData() {
       try {
         const response = await fetch('http://192.168.1.17:5003/api/performance');
+        if (!response.ok) throw new Error('API performance metrics unavailable');
         const result = await response.json();
-        const data = result.tables[0].rows;
-
-        // Calculate the average response time
-        const totalResponseTime = data.reduce((acc, row) => acc + row[2], 0); // row[2] is the avgResponseTime
-        const avgResponseTime = totalResponseTime / data.length;
-
-        document.getElementById("avg-response-time").textContent = avgResponseTime.toFixed(2) + " ms";
+        const average = result.avg_response_time_ms;
+        document.getElementById("avg-response-time").textContent =
+          average === null ? "No requests" : average.toFixed(2) + " ms";
       } catch (error) {
+        document.getElementById("avg-response-time").textContent = "Unavailable";
         console.error("Error fetching performance data:", error);
       }
     }
@@ -448,6 +446,7 @@
     async function fetchTrafficData() {
       try {
         const response = await fetch('http://192.168.1.17:5003/api/traffic');
+        if (!response.ok) throw new Error('API traffic metrics unavailable');
         const result = await response.json();
 
         console.log('Fetched traffic data:', result);
