@@ -1,5 +1,9 @@
 # GHCR + Portainer + Watchtower Deployment
 
+The separate Application Insights service on port 5003 uses
+`metrics-compose.yml`. Its configuration, verified Server1 image, health checks,
+and recovery steps are in [METRICS_RUNBOOK.md](METRICS_RUNBOOK.md).
+
 This repo is set up so GitHub Actions publishes a Docker image to GHCR, Portainer deploys the stack from `docker-compose.yml`, and Watchtower pulls new image versions automatically.
 
 ## What Gets Published
