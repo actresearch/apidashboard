@@ -209,6 +209,15 @@ Set `WORK_STATUS_STALE_MINUTES` to control how long a successful FTP/foldermonit
 
 FTP can report the most recent email subject, sender, and received timestamp from streamed FTP events when those fields are present. If the FTP service exposes that data from a JSON endpoint, set `FTP_EMAIL_STATUS_URL` and `FTP_EMAIL_STATUS_TOKEN`; the dashboard sends the token as `X-FTP-Status-Token`. Set `FTP_STATUS_MONITOR_INTERVAL` (default `60` seconds) to control the dashboard's independent FTP status check, which preserves real failure alerts even when no dashboard browser is open. Zoom alerts and daily digests still use low-detail component summaries only.
 
+FTP mailbox failures use the Zoom reason `ftp_mailbox_failure`. A newer
+successful mailbox read resolves the failure. FTP script and upload failures
+use `ftp_failure`; a successful transfer supplies the recovery evidence.
+Both reasons have their own notification cooldown. The dashboard can also
+recognize a historical mailbox error in the legacy status field during a
+rolling deployment. To verify a rollout, check `/api/work_status` for a
+fresh poll, then use a labelled failure test against the dashboard notifier
+from an isolated process. This avoids writing fake errors to production state.
+
 Set `STREAM_PROXY_ALERT_AFTER_FAILURES` to control how many consecutive dashboard stream proxy failures are required before a Zoom failure alert is sent. The default is `3`, which avoids alerting on one quiet or recycled SSE connection.
 
 After deployment, send live test alerts from a trusted machine by posting to the fixed allow-list endpoint with the dashboard operator token:

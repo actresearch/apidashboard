@@ -740,10 +740,25 @@ def inspect_stream_line(upstream_url, event_name, line):
 
 
 def process_component_payload(component, payload):
-    update_stream_observability(component, payload)
+    active_failure = update_stream_observability(component, payload)
     reason = classify_stream_failure(component, payload)
-    if reason:
+    if reason and (component != "ftp_transfer" or active_failure):
         notify_dashboard_failure(reason, component)
+
+
+FTP_MAILBOX_FAILURES = {"not_authenticated", "connection_failed", "mailbox_poll_failed"}
+FTP_TRANSFER_FAILURES = {
+    "script_missing", "script_failed", "script_timeout", "transfer_failed",
+    "message_move_failed", "error", "failed", "failure",
+}
+
+
+def ftp_failure_kind(status, payload):
+    if status in FTP_MAILBOX_FAILURES or (status == "error" and payload.get("message") == "Mailbox poll failed"):
+        return "mailbox"
+    if status in FTP_TRANSFER_FAILURES:
+        return "transfer"
+    return None
 
 
 def classify_stream_failure(component, payload):
@@ -762,8 +777,12 @@ def classify_stream_failure(component, payload):
     if component == "folder_monitor" and status in {"worker_health_failed", "error", "failed", "failure"}:
         return "folder_monitor_failure"
 
-    if component == "ftp_transfer" and status in {"not_authenticated", "script_failed", "script_timeout", "transfer_failed", "error", "failed", "failure"}:
-        return "ftp_failure"
+    if component == "ftp_transfer":
+        kind = ftp_failure_kind(status, payload)
+        if kind == "mailbox":
+            return "ftp_mailbox_failure"
+        if kind == "transfer":
+            return "ftp_failure"
 
     return None
 
@@ -783,7 +802,8 @@ def update_stream_observability(component, payload):
         return
 
     now = dashboard_utc_now()
-    timestamp = normalize_event_timestamp(payload.get("timestamp") or payload.get("time") or payload.get("created_at")) or now
+    normalize = normalize_ftp_timestamp if component == "ftp_transfer" else normalize_event_timestamp
+    timestamp = normalize(payload.get("timestamp") or payload.get("time") or payload.get("created_at")) or now
     status = str(payload.get("status") or "").lower()
     event = {
         "status": status or "event",
@@ -801,6 +821,8 @@ def update_stream_observability(component, payload):
             update_folder_monitor_state(state, status, payload, timestamp)
         elif component == "ftp_transfer":
             update_ftp_state(state, status, payload, timestamp)
+            kind = ftp_failure_kind(status, payload)
+            return bool(kind and active_ftp_error(state, kind))
 
 
 def update_folder_monitor_state(state, status, payload, timestamp):
@@ -822,69 +844,105 @@ def update_folder_monitor_state(state, status, payload, timestamp):
         state["worker_health"] = "error"
 
 
+def is_newer_ftp_event(timestamp, previous):
+    return not previous or parse_timestamp(timestamp) >= parse_timestamp(previous)
+
+
+def active_ftp_error(state, kind):
+    failure = state.get(f"last_{kind}_error")
+    if not failure:
+        return None
+    success_key = "last_poll_utc" if kind == "mailbox" else "last_transfer_success_utc"
+    recovered_at = parse_timestamp(state.get(success_key))
+    if not recovered_at or parse_timestamp(failure["timestamp"]) >= recovered_at:
+        return failure
+    return None
+
+
 def update_ftp_state(state, status, payload, timestamp):
     if status in {"connected", "stream_connected", "stream_heartbeat"}:
         state["last_service_heartbeat_utc"] = timestamp
-    if status in {"authenticated", "not_authenticated"}:
+    if status in {"authenticated", "not_authenticated"} and is_newer_ftp_event(timestamp, state.get("last_auth_utc")):
         state["last_auth_utc"] = timestamp
         state["authenticated"] = status == "authenticated"
-    if status in {"poll_completed", "no_matching_messages"}:
-        state["last_poll_utc"] = timestamp
-        state["last_poll_message"] = sanitized_event_message(payload)
-        state["last_success_utc"] = timestamp
-        state["last_success_message"] = sanitized_event_message(payload)
-    if status in {
+    poll_completed = status in {"poll_completed", "no_matching_messages"}
+    transfer_succeeded = status in {
         "script_ran",
         "success",
         "processed",
         "transfer_complete",
         "transfer_success",
         "completed",
-    }:
+    } and payload.get("ok") is not False
+    if poll_completed and is_newer_ftp_event(timestamp, state.get("last_poll_utc")):
+        state["last_poll_utc"] = timestamp
+        state["last_poll_message"] = sanitized_event_message(payload)
+        if is_newer_ftp_event(timestamp, state.get("last_auth_utc")):
+            state["last_auth_utc"] = timestamp
+            state["authenticated"] = True
+    if transfer_succeeded and is_newer_ftp_event(timestamp, state.get("last_transfer_success_utc")):
         state["last_transfer_success_utc"] = timestamp
+    if (poll_completed or transfer_succeeded) and is_newer_ftp_event(timestamp, state.get("last_success_utc")):
         state["last_success_utc"] = timestamp
         state["last_success_message"] = sanitized_event_message(payload)
-    if status in {"not_authenticated", "script_failed", "script_timeout", "error", "failed", "failure", "transfer_failed"}:
-        state["last_error_utc"] = timestamp
-        state["last_error_message"] = sanitized_event_message(payload)
+    kind = ftp_failure_kind(status, payload)
+    if kind:
+        error_key = f"last_{kind}_error"
+        previous = state.get(error_key) or {}
+        if is_newer_ftp_event(timestamp, previous.get("timestamp")):
+            state[error_key] = {"timestamp": timestamp, "message": sanitized_event_message(payload)}
 
     latest_email = extract_ftp_email(payload)
     if latest_email:
         state["latest_email"] = latest_email
 
 
+def ftp_status_events(probe):
+    observed_at = normalize_ftp_timestamp(probe.get("timestamp")) or dashboard_utc_now()
+    poll_completed = normalize_ftp_timestamp(probe.get("last_poll_success") or probe.get("last_poll_completed"))
+    if poll_completed:
+        yield {
+            "status": "poll_completed",
+            "message": probe.get("last_poll_message") or "Mailbox poll completed",
+            "timestamp": poll_completed,
+        }
+
+    transfer_success = normalize_ftp_timestamp(probe.get("last_transfer_success"))
+    if transfer_success:
+        yield {"status": "transfer_success", "message": "Transfer completed", "timestamp": transfer_success}
+
+    authenticated = probe.get("authenticated")
+    if isinstance(authenticated, bool):
+        yield {
+            "status": "authenticated" if authenticated else "not_authenticated",
+            "message": "Authenticated" if authenticated else "Mailbox authentication failed",
+            "timestamp": observed_at,
+        }
+
+    for error_key in ("last_mailbox_error", "last_transfer_error"):
+        error = probe.get(error_key)
+        if not isinstance(error, dict):
+            continue
+        status = error.get("status") or "error"
+        kind = ftp_failure_kind(status, error)
+        if kind is None:
+            status = "mailbox_poll_failed" if error_key == "last_mailbox_error" else "error"
+            kind = ftp_failure_kind(status, error)
+        timestamp = normalize_ftp_timestamp(error.get("timestamp")) or observed_at
+        recovery = poll_completed if kind == "mailbox" else transfer_success
+        if not recovery or parse_timestamp(timestamp) >= parse_timestamp(recovery):
+            yield {"status": status, "message": sanitized_event_message(error), "timestamp": timestamp}
+
+
 def merge_ftp_status_probe(state, probe):
     if not isinstance(probe, dict):
         return
-
     ftp_state = state.setdefault("ftp_transfer", {})
-    observed_at = normalize_event_timestamp(probe.get("timestamp")) or dashboard_utc_now()
-    if isinstance(probe.get("authenticated"), bool):
-        ftp_state["authenticated"] = probe["authenticated"]
-        ftp_state["last_auth_utc"] = observed_at
-
     latest_email = extract_ftp_email(probe)
     if latest_email:
         ftp_state["latest_email"] = latest_email
-
-    poll_completed = normalize_event_timestamp(probe.get("last_poll_completed") or probe.get("last_poll_success"))
-    if poll_completed:
-        ftp_state["last_poll_utc"] = poll_completed
-        ftp_state["last_poll_message"] = probe.get("last_poll_message") or "Mailbox poll completed"
-        ftp_state["last_success_utc"] = poll_completed
-        ftp_state["last_success_message"] = ftp_state["last_poll_message"]
-
-    transfer_success = normalize_event_timestamp(probe.get("last_transfer_success"))
-    if transfer_success:
-        ftp_state["last_transfer_success_utc"] = transfer_success
-        if not poll_completed or parse_timestamp(transfer_success) >= parse_timestamp(poll_completed):
-            ftp_state["last_success_utc"] = transfer_success
-
-    transfer_error = probe.get("last_transfer_error")
-    if isinstance(transfer_error, dict):
-        error_timestamp = normalize_event_timestamp(transfer_error.get("timestamp")) or observed_at
-        ftp_state["last_error_utc"] = error_timestamp
-        ftp_state["last_error_message"] = sanitized_event_message(transfer_error)
+    for event in ftp_status_events(probe):
+        update_ftp_state(ftp_state, event["status"], event, event["timestamp"])
 
 
 def build_work_status_payload():
@@ -936,14 +994,18 @@ def build_folder_monitor_observability(state, generated_at):
 
 def build_ftp_observability(state, generated_at):
     service_status = "ok" if summarize_stream_reachability(FTP_STREAM_URL) == "ok" else "error"
-    last_error = parse_timestamp(state.get("last_error_utc"))
-    last_transfer_success = parse_timestamp(state.get("last_transfer_success_utc"))
+    mailbox_error = active_ftp_error(state, "mailbox")
+    transfer_error = active_ftp_error(state, "transfer")
+    last_error = max(filter(None, (mailbox_error, transfer_error)), key=lambda event: parse_timestamp(event["timestamp"]), default={})
     if state.get("authenticated") is False:
         work_status = "error"
         work_reason = "FTP mailbox authentication failed."
-    elif last_error and (not last_transfer_success or last_error >= last_transfer_success):
+    elif transfer_error:
         work_status = "error"
         work_reason = "Most recent transfer signal is an error."
+    elif mailbox_error:
+        work_status = "error"
+        work_reason = "FTP mailbox poll failed."
     else:
         work_status, work_reason = classify_work_freshness(state, generated_at)
 
@@ -958,8 +1020,8 @@ def build_ftp_observability(state, generated_at):
         "last_transfer_success_utc": state.get("last_transfer_success_utc"),
         "last_success_utc": state.get("last_success_utc"),
         "last_success_message": state.get("last_success_message"),
-        "last_error_utc": state.get("last_error_utc"),
-        "last_error_message": state.get("last_error_message"),
+        "last_error_utc": last_error.get("timestamp"),
+        "last_error_message": last_error.get("message"),
         "latest_email": state.get("latest_email") or {},
         "recent_events": state.get("recent_events", [])[:25],
     }
@@ -1038,6 +1100,11 @@ def normalize_event_timestamp(value):
     return parsed.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def normalize_ftp_timestamp(value):
+    parsed = parse_timestamp(value)
+    return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z") if parsed else None
+
+
 def parse_timestamp(value):
     if not value:
         return None
@@ -1086,40 +1153,8 @@ def monitor_ftp_status_once():
     if not isinstance(probe, dict):
         return None
 
-    observed_at = normalize_event_timestamp(probe.get("timestamp")) or dashboard_utc_now()
-    authenticated = probe.get("authenticated")
-    if isinstance(authenticated, bool):
-        process_component_payload("ftp_transfer", {
-            "status": "authenticated" if authenticated else "not_authenticated",
-            "timestamp": observed_at,
-        })
-
-    poll_completed = normalize_event_timestamp(probe.get("last_poll_completed") or probe.get("last_poll_success"))
-    if poll_completed:
-        process_component_payload("ftp_transfer", {
-            "status": "poll_completed",
-            "message": probe.get("last_poll_message") or "Mailbox poll completed",
-            "timestamp": poll_completed,
-        })
-
-    transfer_success = normalize_event_timestamp(probe.get("last_transfer_success"))
-    if transfer_success:
-        process_component_payload("ftp_transfer", {
-            "status": "transfer_success",
-            "message": "Transfer completed",
-            "timestamp": transfer_success,
-        })
-
-    transfer_error = probe.get("last_transfer_error")
-    if isinstance(transfer_error, dict):
-        transfer_error_timestamp = normalize_event_timestamp(transfer_error.get("timestamp")) or observed_at
-        if transfer_success and parse_timestamp(transfer_success) >= parse_timestamp(transfer_error_timestamp):
-            return probe
-        process_component_payload("ftp_transfer", {
-            "status": transfer_error.get("status") or "error",
-            "message": transfer_error.get("message") or "FTP transfer failed",
-            "timestamp": transfer_error_timestamp,
-        })
+    for event in ftp_status_events(probe):
+        process_component_payload("ftp_transfer", event)
     return probe
 
 

@@ -3,6 +3,7 @@ import pathlib
 import tempfile
 import unittest
 from datetime import datetime, timezone
+from unittest.mock import patch
 
 import app as dashboard_app
 
@@ -322,7 +323,7 @@ class UsageStatsSnapshotTests(unittest.TestCase):
         self.assertIsNone(dashboard_app.classify_stream_failure("folder_monitor", {"status": "modified_file"}))
         self.assertEqual(
             dashboard_app.classify_stream_failure("ftp_transfer", {"status": "not_authenticated"}),
-            "ftp_failure",
+            "ftp_mailbox_failure",
         )
         self.assertEqual(
             dashboard_app.classify_stream_failure("ftp_transfer", {"status": "script_timeout"}),
@@ -405,6 +406,59 @@ class UsageStatsSnapshotTests(unittest.TestCase):
 
         self.assertEqual(payload["work_status"], "error")
         self.assertEqual(payload["reason"], "Most recent transfer signal is an error.")
+
+    def test_ftp_recovered_legacy_mailbox_error_clears_without_an_upload(self):
+        probe = {
+            "authenticated": True,
+            "timestamp": "2026-12-04T14:00:00Z",
+            "last_poll_success": "2026-12-04T13:59:01.500000Z",
+            "last_transfer_success": "2026-12-02T12:00:00Z",
+            "last_transfer_error": {
+                "status": "not_authenticated",
+                "message": "Authentication timed out",
+                "timestamp": "2026-12-04T13:59:01.100000Z",
+            },
+        }
+        with (
+            patch.object(dashboard_app, "FTP_EMAIL_STATUS_URL", "ftp-status"),
+            patch.object(dashboard_app, "fetch_json_with_token", return_value=probe),
+            patch.object(dashboard_app, "STREAM_OBSERVABILITY_STATE", {}),
+            patch.object(dashboard_app, "notify_dashboard_failure") as notify,
+            patch.object(dashboard_app, "summarize_stream_reachability", return_value="ok"),
+        ):
+            dashboard_app.monitor_ftp_status_once()
+            notify.assert_not_called()
+            payload = dashboard_app.build_ftp_observability(
+                dashboard_app.STREAM_OBSERVABILITY_STATE["ftp_transfer"], probe["timestamp"]
+            )
+        self.assertEqual(payload["work_status"], "ok")
+        self.assertIsNone(payload["last_error_utc"])
+
+    def test_ftp_poll_recovery_leaves_upload_alert_active_and_independent(self):
+        probe = {
+            "authenticated": True,
+            "timestamp": "2026-12-04T14:00:00Z",
+            "last_poll_success": "2026-12-04T13:59:00Z",
+            "last_mailbox_error": {"status": "mailbox_poll_failed", "timestamp": "2026-12-04T13:58:00Z"},
+            "last_transfer_error": {"status": "transfer_failed", "timestamp": "2026-12-04T13:57:00Z"},
+        }
+        with (
+            patch.object(dashboard_app, "FTP_EMAIL_STATUS_URL", "ftp-status"),
+            patch.object(dashboard_app, "fetch_json_with_token", return_value=probe),
+            patch.object(dashboard_app, "STREAM_OBSERVABILITY_STATE", {}),
+            patch.object(dashboard_app, "notify_dashboard_failure") as notify,
+        ):
+            dashboard_app.monitor_ftp_status_once()
+            notify.assert_called_once_with("ftp_failure", "ftp_transfer")
+            notify.reset_mock()
+            dashboard_app.process_component_payload("ftp_transfer", {
+                "status": "not_authenticated", "timestamp": "2026-12-04T13:58:30Z",
+            })
+            notify.assert_not_called()
+            dashboard_app.process_component_payload("ftp_transfer", {
+                "status": "mailbox_poll_failed", "timestamp": "2026-12-04T14:01:00Z",
+            })
+            notify.assert_called_once_with("ftp_mailbox_failure", "ftp_transfer")
 
     def test_ftp_status_monitor_alerts_on_reported_transfer_failure(self):
         original_url = dashboard_app.FTP_EMAIL_STATUS_URL
