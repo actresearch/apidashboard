@@ -218,6 +218,16 @@ rolling deployment. To verify a rollout, check `/api/work_status` for a
 fresh poll, then use a labelled failure test against the dashboard notifier
 from an isolated process. This avoids writing fake errors to production state.
 
+Reviewed and deployed on 2026-12-04. Server1's dashboard and Portainer stack
+54 use [`867fe47`](https://github.com/actresearch/apidashboard/commit/867fe47cf63f163243e5d7a61f09857c83c10d61)
+at digest `sha256:0beba0accdd4bde522f5b01b76458935bae10a6cd8d689d8f1c0904749f7d86c`.
+The FTP dashboard cleared the closed mailbox incident before the worker
+rollout. A synthetic SFTP upload was rejected by a local destination after
+rollout. Zoom accepted one labelled `ftp_failure` notification and the
+immediate repeat was suppressed. The live dashboard stayed healthy.
+Server1 rollback configuration is in
+`/home/actserver/api-dashboard-deployments/20261118-237dc47/ftp-alert-recovery-rollback.yml`.
+
 Set `STREAM_PROXY_ALERT_AFTER_FAILURES` to control how many consecutive dashboard stream proxy failures are required before a Zoom failure alert is sent. The default is `3`, which avoids alerting on one quiet or recycled SSE connection.
 
 After deployment, send live test alerts from a trusted machine by posting to the fixed allow-list endpoint with the dashboard operator token:
