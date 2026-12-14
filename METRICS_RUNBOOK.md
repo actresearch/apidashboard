@@ -1,6 +1,6 @@
 # Dashboard Application Insights metrics
 
-Reviewed on 2026-11-18. ACT Research owns the dashboard. The individual
+Reviewed on 2026-12-14. ACT Research owns the dashboard. The individual
 operational owner is unconfirmed. Source is the `actresearch/apidashboard`
 repository. The release record below identifies the deployed revision.
 
@@ -38,6 +38,42 @@ Review those observations in Application Insights Availability for test
 `GET /gateway-health/status` route every five minutes from 16 locations. The
 route returns an empty HTTP 200 from APIM and reports gateway reachability. Use
 the separate API Testing service to check authenticated report endpoints.
+
+## December 14 operational recovery
+
+- The existing Application Insights ping test targeted the built-in APIM status
+  path on a Consumption gateway. The new `gateway-health` API exposes only a
+  GET operation with an empty response and no backend. The test retains its
+  five-minute interval, 16 locations, and Application Insights association.
+  Telemetry showed successful checks on the new route and no further 404s on
+  the old path after cutover. The prior test definition is backed up under
+  `ACT/GatewayProbeRecovery-20261214` in Josh's local application data.
+- Dashboard revision [`81a2c13`](https://github.com/actresearch/apidashboard/commit/81a2c139502c60716db43e71216bc18e25ad50d0)
+  runs on Server1 at `sha256:193f2d31eaaa1b7812b3df5963fb6187bdf89a4a56af505f31e922d8a892cc33`.
+  A recovered Folder Monitor self-test failure no longer counts as a current
+  transfer error. The live dashboard showed healthy service and a warning for
+  no completed work observed since the restart. The regression test also
+  checks that recovery does not clear a real transfer failure.
+- Metrics revision [`f6761be`](https://github.com/actresearch/apidashboard/commit/f6761be30c800fa1a9cd7e4927766e1cd1974170)
+  runs at `sha256:5db6af73b69d19c919378fbae55db60beabd6c4ce82a81da56859260d1580c0a`.
+  [CI](https://github.com/actresearch/apidashboard/actions/runs/49322027773) passed.
+  All four metrics routes returned HTTP 200. For the same 24-hour window an
+  independent Azure query matched the dashboard's 43 HTTP errors across 2,951
+  non-probe requests. Older probe results remain available in Azure telemetry.
+- The two Watchtower services use Docker API 1.40 and distinct scopes
+  (`act-dashboard` and `act-apitest`). Portainer stacks 54 and 61 persist these
+  settings. Each successfully scanned its own container. The dashboard uses
+  a reviewed image digest, while API Testing retains its existing tagged
+  workflow. The dashboard, metrics service, API Testing, and both updaters
+  passed Docker health checks.
+- Protected Server1 deployment and rollback files live in
+  `/home/actserver/api-operations-deployments/20261214-dashboard-recovery/{dashboard,metrics,apitest}`.
+  Reuse the matching Compose project and environment for each service. To
+  roll back a stack, restore its `before-compose.yml` and saved settings in
+  Portainer and redeploy the prior reviewed image. For metrics, use the prior
+  November release's `metrics-compose.yml` and `runtime.env` together.
+  BookStack was signed out and exposed no edit action on the API Dashboard
+  page. The GitHub runbook records the verified deployment.
 
 The service returns `/api/insights`, `/api/error_rate`, `/api/performance`, and
 `/api/traffic`. These contain aggregate counts, hourly timestamps, endpoint
