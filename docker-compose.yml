@@ -46,15 +46,22 @@ services:
       start_period: 20s
     labels:
       com.centurylinklabs.watchtower.enable: "true"
+      com.centurylinklabs.watchtower.scope: act-dashboard
 
   watchtower:
     image: containrrr/watchtower:latest
     container_name: api-dashboard-watchtower
     restart: unless-stopped
+    labels:
+      com.centurylinklabs.watchtower.scope: act-dashboard
+    environment:
+      DOCKER_API_VERSION: "${WATCHTOWER_DOCKER_API_VERSION:-1.40}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     command:
       - --label-enable
+      - --scope
+      - act-dashboard
       - --cleanup
       - --interval
       - "30"

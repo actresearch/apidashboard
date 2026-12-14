@@ -32,6 +32,13 @@ whose `resultCode` starts with 4 or 5. Duration totals and non-null duration
 counts produce the response-time average in milliseconds. Azure sampling and
 ingestion delay can affect these telemetry measures.
 
+The 24-hour API cards exclude the current and retired gateway availability paths.
+Review those observations in Application Insights Availability for test
+`actresearchapimanagementconsumption-actresearchapi`. It checks the dedicated
+`GET /gateway-health/status` route every five minutes from 16 locations. The
+route returns an empty HTTP 200 from APIM and reports gateway reachability. Use
+the separate API Testing service to check authenticated report endpoints.
+
 The service returns `/api/insights`, `/api/error_rate`, `/api/performance`, and
 `/api/traffic`. These contain aggregate counts, hourly timestamps, endpoint
 names, and country/browser groups. The dashboard's 30-day usage lists continue

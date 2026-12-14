@@ -28,6 +28,7 @@ def query_metrics():
     query = f"""
         requests
         | where timestamp >= datetime({start.isoformat()}) and timestamp < datetime({end.isoformat()})
+        | where name !in ("GET /status-0123456789abcdef", "GET /gateway-health/status")
         | summarize request_count=count(),
             error_count=countif(resultCode startswith "4" or resultCode startswith "5"),
             duration_total=sum(duration), duration_count=countif(isnotnull(duration))
