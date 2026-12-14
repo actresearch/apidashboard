@@ -9,6 +9,25 @@ import app as dashboard_app
 
 
 class UsageStatsSnapshotTests(unittest.TestCase):
+    def test_folder_worker_recovery_preserves_work_freshness_and_transfer_errors(self):
+        state = {"last_success_utc": "2026-12-14T10:00:00Z"}
+        update = dashboard_app.update_folder_monitor_state
+        with (
+            patch.object(dashboard_app, "fetch_text_status_safely", return_value="pong"),
+            patch.object(dashboard_app, "fetch_json", return_value={"status": "ok"}),
+            patch.object(dashboard_app, "WORK_STATUS_STALE_MINUTES", 120),
+        ):
+            update(state, "worker_health_failed", {}, "2026-12-14T11:00:00Z")
+            snapshot = dashboard_app.build_folder_monitor_observability(state, "2026-12-14T11:01:00Z")
+            self.assertEqual(snapshot["work_status"], "error")
+            update(state, "worker_health_ok", {}, "2026-12-14T11:02:00Z")
+            snapshot = dashboard_app.build_folder_monitor_observability(state, "2026-12-14T13:00:00Z")
+            self.assertEqual(snapshot["work_status"], "warning")
+            self.assertEqual(snapshot["last_error_utc"], "2026-12-14T11:00:00Z")
+            update(state, "failed", {}, "2026-12-14T13:01:00Z")
+            update(state, "worker_health_ok", {}, "2026-12-14T13:02:00Z")
+            self.assertEqual(dashboard_app.build_folder_monitor_observability(state, "2026-12-14T13:03:00Z")["work_status"], "error")
+
     def test_build_usage_snapshot_payload_groups_dimensions(self):
         payload = dashboard_app.build_usage_snapshot_payload(
             [

@@ -836,6 +836,8 @@ def update_folder_monitor_state(state, status, payload, timestamp):
     if status in {"worker_health_failed", "error", "failed", "failure"}:
         state["last_error_utc"] = timestamp
         state["last_error_message"] = sanitized_event_message(payload)
+    if status in {"error", "failed", "failure"}:
+        state["last_transfer_error_utc"] = timestamp
     if status == "worker_health_ok":
         state["last_worker_health_utc"] = timestamp
         state["worker_health"] = "ok"
@@ -970,7 +972,9 @@ def build_folder_monitor_observability(state, generated_at):
         redis_ok = False
 
     service_status = "ok" if ping_ok and redis_ok else "warning" if ping_ok else "error"
-    work_status, work_reason = classify_work_freshness(state, generated_at)
+    work_status, work_reason = classify_work_freshness(
+        {**state, "last_error_utc": state.get("last_transfer_error_utc")}, generated_at
+    )
     if state.get("worker_health") == "error":
         work_status = "error"
         work_reason = "Worker self-test failed."
