@@ -145,7 +145,9 @@ When the dashboard is hosted on a different machine than the port monitor, set `
 
 Confirm the dashboard container has `DASHBOARD_ZOOM_WEBHOOK_URL` and `DASHBOARD_ZOOM_WEBHOOK_TOKEN` set. `/health` reports `zoom_notifications` as `configured` when both values are visible to the app.
 
-Alerts are intentionally low-detail and deduped by component and reason for `DASHBOARD_ZOOM_DEDUPE_SECONDS`, which defaults to 1800 seconds.
+Failure alerts include a concise summary and a link based on `DASHBOARD_BASE_URL`. For scheduled automations, the dashboard saves the run before sending the alert. Alerts omit raw diagnostics and are deduped by component and reason for `DASHBOARD_ZOOM_DEDUPE_SECONDS`, which defaults to 1800 seconds.
+
+On December 16, 2026, Server1 and Portainer stack 54 were updated to [revision `9eab19b`](https://github.com/actresearch/apidashboard/commit/9eab19bb5607bf97450e282734b5b0d923dc4b74), pinned at `sha256:641fcbbd279fa9beec17b5c2c6fda972dec8c8a9f78e1a18a0936d57f7a3532c`. The existing dashboard webhook configuration was retained. The deployed code formatted the saved FreightWaves failure with all 12 HTTP 401 responses and the latest stored date, and the dashboard link returned HTTP 200. The verification captured the outgoing payload locally. The protected prior compose and container settings are in `/home/actserver/api-operations-deployments/20261216-zoom-error-details`. Restore the prior compose pin and settings in Portainer to roll back. BookStack was accessible as a guest, so its update requires a signed-in editor.
 
 To send live test alerts after deployment, POST to `/api/zoom_alert_test/<component>` with `X-Automation-Operator-Token`. Supported components are `api_testing`, `folder_monitor`, `ftp_transfer`, `usage_stats`, `port_data_monitor`, and `automation_status`.
 
