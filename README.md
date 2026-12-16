@@ -161,13 +161,14 @@ AUTOMATION_OPERATOR_TOKEN=<token-entered-in-dashboard-ui>
 
 ### Zoom alert setup
 
-The dashboard can send low-detail Zoom Workplace Chat alerts for monitored failures. It sends only the component, reason, timestamp, and a prompt to check the dashboard for details. It does not send internal file paths, URLs, filenames, raw API names, usage rows, or raw error messages.
+The dashboard sends concise Zoom Workplace Chat alerts for monitored failures. Alerts include the component, time, error summary, and a link to the relevant dashboard view. Where available, the summary includes HTTP status counts, failed health checks, or the latest stored data date. Raw error text, file paths, request URLs, and credentials stay out of the alert.
 
 Configure Zoom's Incoming Webhook Chatbot for the target channel and set these values in the dashboard container or Portainer stack:
 
 ```bash
 DASHBOARD_ZOOM_WEBHOOK_URL=<zoom-incoming-webhook-endpoint>
 DASHBOARD_ZOOM_WEBHOOK_TOKEN=<zoom-verification-token>
+DASHBOARD_BASE_URL=http://192.168.1.17:5005
 DASHBOARD_ZOOM_DEDUPE_SECONDS=1800
 DASHBOARD_ZOOM_DAILY_STATUS_ENABLED=true
 DASHBOARD_ZOOM_DAILY_STATUS_TIME=08:00

@@ -7,7 +7,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
+from http import HTTPStatus
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import Flask, Response, render_template, jsonify, make_response, request, stream_with_context
@@ -46,6 +48,7 @@ AUTOMATION_CONTROL_TOKEN = os.getenv("AUTOMATION_CONTROL_TOKEN", "")
 AUTOMATION_OPERATOR_TOKEN = os.getenv("AUTOMATION_OPERATOR_TOKEN", "")
 DASHBOARD_ZOOM_WEBHOOK_URL = os.getenv("DASHBOARD_ZOOM_WEBHOOK_URL", "")
 DASHBOARD_ZOOM_WEBHOOK_TOKEN = os.getenv("DASHBOARD_ZOOM_WEBHOOK_TOKEN", "")
+DASHBOARD_BASE_URL = os.getenv("DASHBOARD_BASE_URL", "http://192.168.1.17:5005").rstrip("/")
 DASHBOARD_ZOOM_DEDUPE_SECONDS = int(os.getenv("DASHBOARD_ZOOM_DEDUPE_SECONDS", "1800"))
 DASHBOARD_ZOOM_DAILY_STATUS_ENABLED = os.getenv("DASHBOARD_ZOOM_DAILY_STATUS_ENABLED", "1").lower() in {"1", "true", "yes", "on"}
 DASHBOARD_ZOOM_DAILY_STATUS_TIME = os.getenv("DASHBOARD_ZOOM_DAILY_STATUS_TIME", "08:00")
@@ -382,13 +385,12 @@ def receive_port_monitor_status():
     if not isinstance(payload, dict):
         return jsonify({"error": "Expected JSON object payload"}), 400
     payload = normalize_port_monitor_status(payload)
-    notify_for_automation_payload(normalize_port_status_as_automation(payload), "port_status")
-
     directory = os.path.dirname(PORT_MONITOR_STATUS_PATH)
     if directory:
         os.makedirs(directory, exist_ok=True)
     with open(PORT_MONITOR_STATUS_PATH, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, indent=2, ensure_ascii=False)
+    notify_for_automation_payload(normalize_port_status_as_automation(payload), "port_status")
     return jsonify({
         "status": "saved",
         "status_path": PORT_MONITOR_STATUS_PATH,
@@ -416,12 +418,12 @@ def receive_automation_status():
     if not automation_id:
         return jsonify({"error": "automation_id is required"}), 400
 
-    normalized = normalize_automation_status(payload)
-    notify_for_automation_payload(normalized, "automation_status")
+    normalized = normalize_automation_status(payload, include_raw=True)
     os.makedirs(AUTOMATION_STATUS_DIR, exist_ok=True)
     status_path = os.path.join(AUTOMATION_STATUS_DIR, f"{safe_status_filename(automation_id)}.json")
     with open(status_path, "w", encoding="utf-8") as handle:
-        json.dump(normalized.get("raw", payload), handle, indent=2, ensure_ascii=False)
+        json.dump(payload, handle, indent=2, ensure_ascii=False)
+    notify_for_automation_payload(normalized, "automation_status")
 
     return jsonify({
         "status": "saved",
@@ -743,7 +745,11 @@ def process_component_payload(component, payload):
     active_failure = update_stream_observability(component, payload)
     reason = classify_stream_failure(component, payload)
     if reason and (component != "ftp_transfer" or active_failure):
-        notify_dashboard_failure(reason, component)
+        details = stream_failure_details(component, payload)
+        if details:
+            notify_dashboard_failure(reason, component, details=details)
+        else:
+            notify_dashboard_failure(reason, component)
 
 
 FTP_MAILBOX_FAILURES = {"not_authenticated", "connection_failed", "mailbox_poll_failed"}
@@ -1169,15 +1175,67 @@ def fetch_text_status_safely(url):
         return ""
 
 
+def failure_http_status(value):
+    if type(value) is int and 400 <= value <= 599:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[45][0-9]{2}", value):
+        return int(value)
+    return None
+
+
+def describe_http_status(code):
+    try:
+        return f"HTTP {code} {HTTPStatus(code).phrase}"
+    except ValueError:
+        return f"HTTP {code}"
+
+
+def stream_failure_details(component, payload):
+    if component == "api_testing":
+        code = failure_http_status(first_value(payload, ("statusCode", "status_code", "httpStatus", "http_status")))
+        if code:
+            return f"An API check returned {describe_http_status(code)}."
+    if component == "folder_monitor" and isinstance(payload.get("checks"), dict):
+        labels = {"azure": "Azure", "redis": "Redis", "mounts": "source mounts", "observer": "worker threads",
+                  "scheduled_folders": "configured folders", "source_scan": "source scans", "transfers": "transfers"}
+        failed = [label for check, label in labels.items() if payload["checks"].get(check) == "failed"]
+        if failed:
+            return f"Failed worker checks include {', '.join(failed)}."
+    return None
+
+
 def notify_for_automation_payload(payload, source):
     status = payload.get("status")
-    if status == "error":
-        notify_dashboard_failure(f"{source}_error", payload.get("automation_id") or "automation")
-    elif status == "missing":
-        notify_dashboard_failure(f"{source}_missing", payload.get("automation_id") or "automation")
+    if status not in {"error", "missing"}:
+        return
+    component = payload.get("automation_id") or "automation"
+    if status == "missing":
+        notify_dashboard_failure(f"{source}_missing", component)
+        return
+    count = payload["failure_count"]
+    details = [f"{count} {'failure' if count == 1 else 'failures'} reported."] if count > 0 else []
+    raw = payload.get("raw") or {}
+    series = raw.get("series_results")
+    if component == "freightwaves_sonar" and isinstance(series, list):
+        codes = Counter(failure_http_status(row.get("http_status")) for row in series if isinstance(row, dict))
+        codes.pop(None, None)
+        details.extend(f"{describe_http_status(code)} on {number} of {len(series)} series."
+                       for code, number in codes.most_common(3))
+    else:
+        description = payload.get("failure_detail")
+        codes = dict.fromkeys(re.findall(r"\bHTTP(?: Error)? ([45][0-9]{2})\b", description[:2000])) if isinstance(description, str) else {}
+        if codes:
+            details.append("Reported responses include " + ", ".join(describe_http_status(int(code)) for code in list(codes)[:3]) + ".")
+    period = payload.get("latest_data_period")
+    if isinstance(period, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", period):
+        try:
+            details.append(f"Latest stored data is {date.fromisoformat(period).isoformat()}.")
+        except ValueError:
+            pass
+    notify_dashboard_failure(f"{source}_error", component, details=" ".join(details))
 
 
-def notify_dashboard_failure(reason, component, force=False):
+def notify_dashboard_failure(reason, component, force=False, details=None):
     if not zoom_notifications_configured():
         return False
 
@@ -1189,12 +1247,30 @@ def notify_dashboard_failure(reason, component, force=False):
     if not force and last_sent and now - last_sent < DASHBOARD_ZOOM_DEDUPE_SECONDS:
         return False
 
+    summary = {
+        "api_non_200": "An API endpoint check failed.",
+        "folder_monitor_failure": "Folder Monitor reported a worker or transfer failure.",
+        "ftp_mailbox_failure": "FTP Transfer could not authenticate to or poll its mailbox.",
+        "ftp_failure": "FTP Transfer reported an upload or processing failure.",
+        "ftp_status_probe": "The dashboard could not read FTP Transfer status.",
+        "usage_stats_config": "The dashboard is missing its usage statistics configuration.",
+        "usage_stats_load": "The dashboard could not load its usage statistics.",
+        "stream_proxy": "The dashboard could not connect to the service's event stream.",
+        "stream_event_error": "The dashboard could not process a service event.",
+        "automation_status_error": "A scheduled automation reported a failure.",
+        "automation_status_missing": "The automation has not reported a status.",
+        "port_status_error": "The port monitor reported a source failure.",
+        "port_status_missing": "The port monitor has not reported a status.",
+    }
+    path = next((item.get("detail_url") or f"/automations/{item['automation_id']}"
+                 for item in EXPECTED_AUTOMATIONS if item["automation_id"] == component), "/")
     fields = {
         "Alert": "API Dashboard failure",
         "Component": component,
         "Reason": reason,
         "Generated UTC": dashboard_utc_now(),
-        "Detail": "Check the API dashboard for details.",
+        "Detail": details or summary.get(reason.removesuffix("_test"), "See the dashboard for the failure status."),
+        "Dashboard": DASHBOARD_BASE_URL + path,
     }
     try:
         send_zoom_fields_message(DASHBOARD_ZOOM_WEBHOOK_URL, DASHBOARD_ZOOM_WEBHOOK_TOKEN, fields)

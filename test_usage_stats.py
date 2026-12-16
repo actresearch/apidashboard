@@ -604,10 +604,34 @@ class UsageStatsSnapshotTests(unittest.TestCase):
         self.assertEqual(sent[0]["Alert"], "API Dashboard failure")
         self.assertEqual(sent[0]["Component"], "api_testing")
         self.assertEqual(sent[0]["Reason"], "api_non_200")
-        self.assertEqual(sent[0]["Detail"], "Check the API dashboard for details.")
+        self.assertEqual(sent[0]["Detail"], "An API endpoint check failed.")
+        self.assertEqual(sent[0]["Dashboard"], dashboard_app.DASHBOARD_BASE_URL + "/")
         self.assertNotIn("url", sent[0])
         self.assertNotIn("path", sent[0])
         self.assertNotIn("file", sent[0])
+
+    def test_freightwaves_alert_summarizes_status_and_links_to_saved_run(self):
+        client = dashboard_app.app.test_client()
+        payload = {
+            "automation_id": "freightwaves_sonar", "status": "error", "failure_count": 12,
+            "latest_data_period": "2026-12-08", "failure_detail": "sensitive raw exception",
+            "detail_url": "https://untrusted.example/",
+            "series_results": [{"http_status": 401, "url": "https://api.example/private"}] * 12,
+        }
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(dashboard_app, "AUTOMATION_STATUS_DIR", folder),
+            patch.object(dashboard_app, "AUTOMATION_STATUS_TOKEN", "test-token"),
+            patch.object(dashboard_app, "zoom_notifications_configured", return_value=True),
+            patch.object(dashboard_app, "ZOOM_NOTIFICATION_CACHE", {}),
+            patch.object(dashboard_app, "send_zoom_fields_message") as send,
+        ):
+            response = client.post("/api/automation_status", json=payload, headers={"Authorization": "Bearer test-token"})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(client.get("/api/automation_status/freightwaves_sonar").get_json()["status"], "error")
+            fields = send.call_args.args[2]
+            self.assertEqual(fields["Dashboard"], dashboard_app.DASHBOARD_BASE_URL + "/automations/freightwaves_sonar")
+            self.assertEqual(fields["Detail"], "12 failures reported. HTTP 401 Unauthorized on 12 of 12 series. Latest stored data is 2026-12-08.")
 
     def test_zoom_alert_test_requires_operator_token_and_allow_list(self):
         original_operator_token = dashboard_app.AUTOMATION_OPERATOR_TOKEN
